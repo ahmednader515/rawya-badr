@@ -4,33 +4,16 @@ import type { UserRole } from "@/lib/types";
 import {
   createCategory,
   categoryIsManageableOnDashboard,
-  createLesson,
-  createQuiz,
-  createQuestion,
-  createQuestionOption,
-  deleteLessonsByCourseId,
-  deleteQuizzesByCourseId,
   findCategoryByNameForDashboard,
   getCourseById,
-  updateCourse,
 } from "@/lib/db";
 import {
-  filterContentOrder,
   normalizeDraftCourseFields,
-  prepareLessonsForSave,
-  prepareQuizzesForSave,
-  saveCourseLessonsAndQuizzes,
   type CourseAutosaveBody,
 } from "@/lib/course-content-save";
 
-const saveDeps = {
-  deleteLessonsByCourseId,
-  deleteQuizzesByCourseId,
-  createLesson,
-  createQuiz,
-  createQuestion,
-  createQuestionOption,
-};
+import { saveCourseAtomic } from "./course-save-db";
+import { courseSaveSchema, hasCourseContent, hasPublishFields } from "./course-save-validation";
 
 async function resolveCategoryId(
   body: CourseAutosaveBody,
@@ -78,9 +61,15 @@ export async function autosaveCourse(
   body: CourseAutosaveBody,
   userId: string,
   role: UserRole,
-  options: { forceDraft?: boolean },
+  options: { publish?: boolean; creation?: { userId: string; slug: string } },
 ) {
-  const course = await getCourseById(courseId);
+  const parsed = courseSaveSchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: "بيانات الدورة غير صالحة" }, { status: 400 });
+  body = parsed.data;
+  if (options.publish) body.isPublished = true;
+  if (options.creation && !hasCourseContent(parsed.data)) return NextResponse.json({ error: "المسودة فارغة" }, { status: 400 });
+  if (options.publish && !hasPublishFields(body)) return NextResponse.json({ error: "العنوان والوصف بالعربية والإنجليزية مطلوبان للنشر" }, { status: 400 });
+  const course = options.creation ? { id: courseId, createdById: userId, categoryId: null } : await getCourseById(courseId);
   if (!course) {
     return NextResponse.json({ error: "الدورة غير موجودة" }, { status: 404 });
   }
@@ -93,7 +82,10 @@ export async function autosaveCourse(
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
-  const slug = String((course as { slug?: string }).slug ?? courseId);
+  if (options.publish !== false && (course as { isPublished?: boolean }).isPublished && !hasPublishFields(body)) {
+    return NextResponse.json({ error: "العنوان والوصف مطلوبان للدورة المنشورة" }, { status: 400 });
+  }
+
   const currentCategoryId =
     (course as { categoryId?: string | null }).categoryId ??
     (course as { category_id?: string | null }).category_id ??
@@ -105,22 +97,13 @@ export async function autosaveCourse(
     return NextResponse.json({ error: "القسم غير صالح أو غير مسموح" }, { status: 400 });
   }
 
-  const lessons = prepareLessonsForSave(body.lessons, true);
-  const quizzes = prepareQuizzesForSave(body.quizzes, true);
-  const contentOrder = filterContentOrder(body.contentOrder, lessons.length, quizzes.length);
-
-  const isPublished = options.forceDraft
-    ? false
-    : body.isPublished ??
-      Boolean((course as { isPublished?: boolean }).isPublished ?? (course as { is_published?: boolean }).is_published ?? false);
-
   const {
     parseCourseCertKind,
     parseCourseCreditCategory,
     parseCourseCreditPoints,
   } = await import("@/lib/course-cert-meta");
 
-  await updateCourse(courseId, {
+  await saveCourseAtomic(courseId, {
     title: normalized.titleEn,
     title_ar: normalized.titleAr,
     description: normalized.descriptionAr,
@@ -129,7 +112,7 @@ export async function autosaveCourse(
     short_desc_en: normalized.shortDescEn,
     image_url: normalized.imageUrl,
     price: normalized.price,
-    is_published: isPublished,
+    ...(options.publish !== undefined && { is_published: options.publish }),
     max_quiz_attempts: normalized.maxQuizAttempts,
     ...(categoryResult.id !== undefined && { category_id: categoryResult.id }),
     ...(body.acceptsHomework !== undefined && { accepts_homework: body.acceptsHomework }),
@@ -153,9 +136,7 @@ export async function autosaveCourse(
     ...(body.creditCategory !== undefined && {
       credit_category: parseCourseCreditCategory(body.creditCategory),
     }),
-  });
-
-  await saveCourseLessonsAndQuizzes(courseId, slug, lessons, quizzes, contentOrder, saveDeps);
+  }, body, options.creation);
 
   return NextResponse.json({ id: courseId, savedAt: new Date().toISOString() });
 }

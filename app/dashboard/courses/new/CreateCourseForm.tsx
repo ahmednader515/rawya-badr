@@ -10,81 +10,18 @@ import { useCourseAutosave } from "@/hooks/useCourseAutosave";
 import { buildCourseAutosavePayload } from "@/lib/course-form-payload";
 
 type CategoryOption = { id: string; name: string; nameAr?: string | null };
-type LessonRow = { title: string; videoUrl: string; content: string; pdfUrl: string };
+type LessonRow = { id?: string; title: string; videoUrl: string; content: string; pdfUrl: string };
 type QuestionOptionRow = { text: string; isCorrect: boolean };
-type QuestionRow = { type: "MULTIPLE_CHOICE" | "TRUE_FALSE"; questionText: string; questionImageUrl: string; options: QuestionOptionRow[] };
-type QuizRow = { title: string; timeLimitMinutes: string; questions: QuestionRow[] };
+type QuestionRow = { id?: string; type: "MULTIPLE_CHOICE" | "TRUE_FALSE"; questionText: string; questionImageUrl: string; options: QuestionOptionRow[] };
+type QuizRow = { id?: string; title: string; timeLimitMinutes: string; questions: QuestionRow[] };
 type ContentOrderEntry = { type: "lesson"; index: number } | { type: "quiz"; index: number };
 
-function questionHasBody(qt: { questionText: string; questionImageUrl: string }) {
-  return Boolean(qt.questionText.trim() || qt.questionImageUrl.trim());
-}
-
 function emptyQuestion(): QuestionRow {
-  return { type: "MULTIPLE_CHOICE", questionText: "", questionImageUrl: "", options: [{ text: "", isCorrect: false }] };
+  return { id: crypto.randomUUID(), type: "MULTIPLE_CHOICE", questionText: "", questionImageUrl: "", options: [{ text: "", isCorrect: false }] };
 }
 
 function emptyLesson(): LessonRow {
-  return { title: "", videoUrl: "", content: "", pdfUrl: "" };
-}
-
-function draftHasUserContent(
-  form: {
-    titleAr: string;
-    titleEn: string;
-    descriptionAr: string;
-    descriptionEn: string;
-    shortDescAr: string;
-    shortDescEn: string;
-    imageUrl: string;
-    price: string;
-    maxQuizAttempts: string;
-    accessDays: string;
-    certKind: string;
-    creditPoints: string;
-    creditCategory: string;
-    categoryId: string;
-    categoryNameAr: string;
-    categoryNameEn: string;
-  },
-  lessons: LessonRow[],
-  quizzes: QuizRow[],
-): boolean {
-  if (
-    form.titleAr.trim() ||
-    form.titleEn.trim() ||
-    form.descriptionAr.trim() ||
-    form.descriptionEn.trim() ||
-    form.shortDescAr.trim() ||
-    form.shortDescEn.trim() ||
-    form.imageUrl.trim() ||
-    form.categoryId.trim() ||
-    form.categoryNameAr.trim() ||
-    form.categoryNameEn.trim() ||
-    form.accessDays.trim() ||
-    form.certKind.trim() ||
-    form.creditPoints.trim() ||
-    form.creditCategory.trim() ||
-    form.maxQuizAttempts.trim()
-  ) {
-    return true;
-  }
-  const price = Number(form.price);
-  if (Number.isFinite(price) && price > 0) return true;
-  if (lessons.some((l) => l.title.trim() || l.videoUrl.trim() || l.content.trim() || l.pdfUrl.trim())) {
-    return true;
-  }
-  return quizzes.some(
-    (q) =>
-      q.title.trim() ||
-      q.timeLimitMinutes.trim() ||
-      q.questions.some(
-        (qt) =>
-          qt.questionText.trim() ||
-          qt.questionImageUrl.trim() ||
-          qt.options.some((o) => o.text.trim()),
-      ),
-  );
+  return { id: crypto.randomUUID(), title: "", videoUrl: "", content: "", pdfUrl: "" };
 }
 
 export function CreateCourseForm() {
@@ -143,7 +80,7 @@ export function CreateCourseForm() {
     }
   }
 
-  const [quizzes, setQuizzes] = useState<QuizRow[]>([{ title: "", timeLimitMinutes: "", questions: [emptyQuestion()] }]);
+  const [quizzes, setQuizzes] = useState<QuizRow[]>([{ id: crypto.randomUUID(), title: "", timeLimitMinutes: "", questions: [emptyQuestion()] }]);
   const [contentOrder, setContentOrder] = useState<ContentOrderEntry[]>([{ type: "lesson", index: 0 }, { type: "quiz", index: 0 }]);
   const [imageUploading, setImageUploading] = useState(false);
   const [imageUploadError, setImageUploadError] = useState("");
@@ -180,36 +117,26 @@ export function CreateCourseForm() {
 
   const { courseId, status: autosaveStatus, scheduleSave, saveNow } = useCourseAutosave({
     getPayload,
-    forceDraft: true,
-    skipInitialLoad: true,
-    createNewOnFirstSave: true,
   });
-  const courseIdRef = useRef<string | null>(null);
-  courseIdRef.current = courseId;
+
+  useEffect(() => {
+    if (courseId) window.history.replaceState(null, "", `/dashboard/courses/${encodeURIComponent(courseId)}/edit`);
+  }, [courseId]);
 
   async function persistDraft(options?: { publish?: boolean; payload?: ReturnType<typeof getPayload> }) {
     const snapshot = options?.payload ?? getPayload();
-    if (!options?.publish && !draftHasUserContent(formRef.current, lessonsRef.current, quizzesRef.current)) {
-      return null;
-    }
     return saveNow({
       publish: options?.publish,
       payload: snapshot,
-      forceNew: !courseIdRef.current,
     });
   }
 
   useEffect(() => {
-    if (!draftHasUserContent(form, lessons, quizzes)) return;
     scheduleSave();
   }, [scheduleSave, form, lessons, quizzes, contentOrder]);
 
   async function saveVideoImmediately() {
     await persistDraft();
-  }
-
-  function slugify(s: string) {
-    return s.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^\w\u0600-\u06FF-]+/g, "");
   }
 
   function addLesson() {
@@ -229,7 +156,7 @@ export function CreateCourseForm() {
   }
 
   function addQuiz() {
-    setQuizzes((q) => [...q, { title: "", timeLimitMinutes: "", questions: [emptyQuestion()] }]);
+    setQuizzes((q) => [...q, { id: crypto.randomUUID(), title: "", timeLimitMinutes: "", questions: [emptyQuestion()] }]);
     setContentOrder((c) => [...c, { type: "quiz", index: c.filter((x) => x.type === "quiz").length }]);
   }
   function removeQuiz(qi: number) {
@@ -343,77 +270,7 @@ export function CreateCourseForm() {
       setError(t(`${Cf}.publishValidationFailed`, "Title and description in Arabic and English are required to publish."));
       return;
     }
-    const validLessons = lessons.filter((l) => l.title.trim());
-    const validQuizzes = quizzes
-      .filter((q) => q.title.trim())
-      .filter((q) => q.questions.some(questionHasBody) && q.questions.filter(questionHasBody).length > 0)
-      .map((q) => ({
-        title: q.title.trim(),
-        timeLimitMinutes: (() => {
-          const n = parseInt(q.timeLimitMinutes, 10);
-          return Number.isFinite(n) && n >= 1 ? n : undefined;
-        })(),
-        questions: q.questions
-          .filter(questionHasBody)
-          .map((qt) => ({
-            type: qt.type,
-            questionText: qt.questionText.trim(),
-            questionImageUrl: qt.questionImageUrl.trim() || undefined,
-            options:
-              qt.type === "MULTIPLE_CHOICE"
-                ? qt.options.filter((o) => o.text.trim()).map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect }))
-                : qt.type === "TRUE_FALSE"
-                  ? qt.options.map((o) => ({ text: o.text, isCorrect: o.isCorrect }))
-                  : undefined,
-          })),
-      }));
-    const validLessonIndices = lessons.map((l, i) => (l.title.trim() ? i : -1)).filter((i) => i >= 0);
-    const validQuizIndices = quizzes
-      .map((q, i) => (q.title.trim() && q.questions.some(questionHasBody) ? i : -1))
-      .filter((i) => i >= 0);
-    const filteredContentOrder = contentOrder
-      .filter(
-        (e) =>
-          (e.type === "lesson" && validLessonIndices.includes(e.index)) || (e.type === "quiz" && validQuizIndices.includes(e.index))
-      )
-      .map((e) =>
-        e.type === "lesson"
-          ? { type: "lesson" as const, index: validLessonIndices.indexOf(e.index) }
-          : { type: "quiz" as const, index: validQuizIndices.indexOf(e.index) }
-      );
-
-    const publishPayload = buildCourseAutosavePayload({
-      form: {
-        ...form,
-        titleAr: form.titleAr.trim(),
-        titleEn: form.titleEn.trim(),
-        descriptionAr: form.descriptionAr.trim(),
-        descriptionEn: form.descriptionEn.trim(),
-      },
-      lessons: validLessons.map((l) => ({
-        ...l,
-        title: l.title.trim(),
-        videoUrl: l.videoUrl.trim(),
-        content: l.content.trim(),
-        pdfUrl: l.pdfUrl.trim(),
-      })),
-      quizzes: validQuizzes.map((q) => ({
-        title: q.title,
-        timeLimitMinutes: q.timeLimitMinutes != null ? String(q.timeLimitMinutes) : "",
-        questions: q.questions.map((qt) => ({
-          type: qt.type as "MULTIPLE_CHOICE" | "TRUE_FALSE",
-          questionText: qt.questionText,
-          questionImageUrl: qt.questionImageUrl ?? "",
-          options: qt.options ?? [],
-        })),
-      })),
-      contentOrder: filteredContentOrder,
-      isPublished: true,
-      accessDays: form.accessDays.trim() ? parseInt(form.accessDays, 10) : null,
-      certKind: form.certKind || null,
-      creditPoints: form.creditPoints.trim() ? Number(form.creditPoints) : null,
-      creditCategory: form.creditCategory || null,
-    });
+    const publishPayload = { ...getPayload(), isPublished: true };
 
     const savedId = await saveNow({ publish: true, payload: publishPayload });
     if (!savedId) {

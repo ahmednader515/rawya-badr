@@ -7,27 +7,10 @@ import {
   getCourseForEdit,
   updateCourse,
   deleteCourse,
-  deleteLessonsByCourseId,
-  deleteQuizzesByCourseId,
-  createLesson,
-  createQuiz,
-  createQuestion,
-  createQuestionOption,
-  findCategoryByNameForDashboard,
-  createCategory,
-  categoryIsManageableOnDashboard,
 } from "@/lib/db";
-import {
-  parseCourseCertKind,
-  parseCourseCreditCategory,
-  parseCourseCreditPoints,
-} from "@/lib/course-cert-meta";
-
-type LessonInput = { title: string; titleAr?: string; videoUrl?: string; content?: string; pdfUrl?: string; acceptsHomework?: boolean; homeworkImageUrl?: string };
-type QuestionOptionInput = { text: string; isCorrect: boolean };
-type QuestionInput = { type: "MULTIPLE_CHOICE" | "ESSAY" | "TRUE_FALSE"; questionText: string; questionImageUrl?: string; options?: QuestionOptionInput[] };
-type QuizInput = { title: string; timeLimitMinutes?: number | null; questions: QuestionInput[] };
-type ContentOrderEntry = { type: "lesson"; index: number } | { type: "quiz"; index: number };
+import { autosaveCourse } from "@/lib/course-autosave";
+import { hasPublishFields, parseLegacyCoursePayload } from "@/lib/course-save-validation";
+import type { UserRole } from "@/lib/types";
 
 /** Toggle publish without rewriting lessons or quizzes. */
 export async function PATCH(
@@ -47,7 +30,7 @@ export async function PATCH(
     return NextResponse.json({ error: "طلب غير صالح" }, { status: 400 });
   }
 
-  if (typeof body.isPublished !== "boolean") {
+  if (!body || typeof body.isPublished !== "boolean") {
     return NextResponse.json({ error: "حالة النشر غير صالحة" }, { status: 400 });
   }
 
@@ -63,6 +46,10 @@ export async function PATCH(
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
+  if (body.isPublished && !hasPublishFields({ titleAr: (course as { titleAr?: string }).titleAr ?? course.title_ar ?? "", titleEn: course.title,
+    descriptionAr: course.description, descriptionEn: (course as { descriptionEn?: string }).descriptionEn ?? "" })) {
+    return NextResponse.json({ error: "العنوان والوصف بالعربية والإنجليزية مطلوبان للنشر" }, { status: 400 });
+  }
   await updateCourse(id, { is_published: body.isPublished });
   return NextResponse.json({ ok: true, isPublished: body.isPublished });
 }
@@ -78,202 +65,17 @@ export async function PUT(
   }
 
   const { id } = await params;
-  let body: {
-    title?: string;
-    titleAr?: string;
-    titleEn?: string;
-    description?: string;
-    descriptionAr?: string;
-    descriptionEn?: string;
-    shortDesc?: string;
-    shortDescAr?: string;
-    shortDescEn?: string;
-    imageUrl?: string;
-    price?: number;
-    isPublished?: boolean;
-    maxQuizAttempts?: number | null;
-    categoryId?: string | null;
-    categoryName?: string;
-    categoryNameAr?: string;
-    categoryNameEn?: string;
-    acceptsHomework?: boolean;
-    ratingRequired?: boolean;
-    accessDays?: number | null | string;
-    certKind?: string | null;
-    creditPoints?: number | null | string;
-    creditCategory?: string | null;
-    lessons?: LessonInput[];
-    quizzes?: QuizInput[];
-    contentOrder?: ContentOrderEntry[];
-  };
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "طلب غير صالح" }, { status: 400 });
+    const parsed = parseLegacyCoursePayload(await request.json());
+    if (!parsed.success) return NextResponse.json({ error: "بيانات الدورة غير صالحة" }, { status: 400 });
+    const result = await autosaveCourse(id, parsed.data, session.user.id, session.user.role as UserRole, { publish: parsed.data.isPublished });
+    if (!result.ok) return result;
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    if (error instanceof SyntaxError) return NextResponse.json({ error: "طلب غير صالح" }, { status: 400 });
+    console.error("Course update failed:", error);
+    return NextResponse.json({ error: "فشل حفظ الدورة" }, { status: 500 });
   }
-
-  const course = await getCourseById(id);
-  if (!course) {
-    return NextResponse.json({ error: "الدورة غير موجودة" }, { status: 404 });
-  }
-  const createdBy = (course as { createdById?: string | null; created_by_id?: string | null }).createdById ?? (course as { created_by_id?: string | null }).created_by_id ?? null;
-  if (!canManageCourse(session.user.role, session.user.id, createdBy)) {
-    return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
-  }
-  const slug = (course as { slug?: string }).slug ?? "";
-
-  const titleAr = (body.titleAr ?? body.title)?.trim();
-  const titleEn = (body.titleEn ?? body.title)?.trim();
-  const descriptionAr = (body.descriptionAr ?? body.description)?.trim();
-  const descriptionEn = (body.descriptionEn ?? "").trim();
-  if (!titleAr || !titleEn || !descriptionAr || !descriptionEn) {
-    return NextResponse.json({ error: "العنوان والوصف بالعربية والإنجليزية مطلوبان" }, { status: 400 });
-  }
-
-  const role = session.user.role;
-  const currentCategoryId =
-    (course as { categoryId?: string | null }).categoryId ??
-    (course as { category_id?: string | null }).category_id ??
-    null;
-
-  let categoryId: string | null | undefined = body.categoryId;
-  const catNameAr = (body.categoryNameAr ?? body.categoryName)?.trim();
-  const catNameEn = (body.categoryNameEn ?? body.categoryName)?.trim();
-  if (catNameAr || catNameEn) {
-    let cat =
-      (catNameAr ? await findCategoryByNameForDashboard(catNameAr, session.user.id, role) : null) ??
-      (catNameEn ? await findCategoryByNameForDashboard(catNameEn, session.user.id, role) : null);
-    if (!cat) {
-      const slugBase = catNameEn || catNameAr || "cat";
-      const slugCat = slugBase.toLowerCase().replace(/\s+/g, "-").replace(/[^\w\u0600-\u06FF-]+/g, "") || "cat";
-      const uniqueSlug = slugCat + "-" + Date.now();
-      cat = await createCategory({
-        name: catNameEn || catNameAr || slugBase,
-        name_ar: catNameAr || catNameEn || slugBase,
-        slug: uniqueSlug,
-        created_by_id: session.user.id,
-      });
-    }
-    categoryId = cat.id;
-  } else if (body.categoryId !== undefined) {
-    if (body.categoryId === null || body.categoryId === "") {
-      categoryId = null;
-    } else {
-      const incoming = String(body.categoryId).trim();
-      if (incoming !== currentCategoryId) {
-        const ok = await categoryIsManageableOnDashboard(incoming, session.user.id, role);
-        if (!ok) {
-          return NextResponse.json({ error: "القسم غير صالح أو غير مسموح" }, { status: 400 });
-        }
-      }
-      categoryId = incoming;
-    }
-  }
-
-  await updateCourse(id, {
-    title: titleEn,
-    title_ar: titleAr,
-    description: descriptionAr,
-    description_en: descriptionEn,
-    short_desc: (body.shortDescAr ?? body.shortDesc)?.trim() || null,
-    short_desc_en: (body.shortDescEn ?? "").trim() || null,
-    image_url: body.imageUrl?.trim() || null,
-    price: body.price ?? 0,
-    is_published: body.isPublished ?? true,
-    max_quiz_attempts: body.maxQuizAttempts ?? null,
-    ...(categoryId !== undefined && { category_id: categoryId }),
-    ...(body.acceptsHomework !== undefined && { accepts_homework: body.acceptsHomework }),
-    ...(body.ratingRequired !== undefined && { rating_required: body.ratingRequired }),
-    ...(body.accessDays !== undefined && {
-      access_days:
-        body.accessDays === null || body.accessDays === ""
-          ? null
-          : (() => {
-              const n = Number(body.accessDays);
-              return Number.isFinite(n) && n >= 1 ? Math.min(3650, Math.floor(n)) : null;
-            })(),
-    }),
-    ...(body.certKind !== undefined && {
-      cert_kind: parseCourseCertKind(body.certKind),
-    }),
-    ...(body.creditPoints !== undefined && {
-      credit_points:
-        body.creditPoints === null || body.creditPoints === ""
-          ? null
-          : parseCourseCreditPoints(body.creditPoints),
-    }),
-    ...(body.creditCategory !== undefined && {
-      credit_category: parseCourseCreditCategory(body.creditCategory),
-    }),
-  });
-
-  await deleteLessonsByCourseId(id);
-  const lessons = body.lessons ?? [];
-  const quizzes = body.quizzes ?? [];
-  const contentOrder =
-    body.contentOrder ??
-    ([
-      ...lessons.map((_, i) => ({ type: "lesson" as const, index: i })),
-      ...quizzes.map((_, i) => ({ type: "quiz" as const, index: i })),
-    ] satisfies ContentOrderEntry[]);
-
-  for (let i = 0; i < lessons.length; i++) {
-    const le = lessons[i];
-    const lessonSlug = `${slug}-${i + 1}`.replace(/\s+/g, "-");
-    const order = contentOrder.findIndex((e) => e.type === "lesson" && e.index === i);
-    const orderVal = order >= 0 ? order : i;
-    await createLesson({
-      course_id: id,
-      title: le.title?.trim() || `حصة ${i + 1}`,
-      title_ar: le.titleAr?.trim() || null,
-      slug: lessonSlug,
-      content: le.content?.trim() || null,
-      video_url: le.videoUrl?.trim() || null,
-      pdf_url: le.pdfUrl?.trim() || null,
-      order: orderVal,
-      accepts_homework: !!le.acceptsHomework,
-      homework_image_url: le.homeworkImageUrl?.trim() || null,
-    });
-  }
-
-  await deleteQuizzesByCourseId(id);
-  for (let qi = 0; qi < quizzes.length; qi++) {
-    const q = quizzes[qi];
-    const mins = q.timeLimitMinutes;
-    const timeLimitMinutes =
-      typeof mins === "number" && Number.isFinite(mins) && mins >= 1 ? mins : null;
-    const order = contentOrder.findIndex((e) => e.type === "quiz" && e.index === qi);
-    const orderVal = order >= 0 ? order : lessons.length + qi;
-    const quiz = await createQuiz({
-      course_id: id,
-      title: q.title?.trim() || `اختبار ${qi + 1}`,
-      order: orderVal,
-      time_limit_minutes: timeLimitMinutes,
-    });
-    const questions = q.questions ?? [];
-    for (let qti = 0; qti < questions.length; qti++) {
-      const qt = questions[qti];
-      const qType = qt.type === "ESSAY" ? "ESSAY" : qt.type === "TRUE_FALSE" ? "TRUE_FALSE" : "MULTIPLE_CHOICE";
-      const question = await createQuestion({
-        quiz_id: quiz.id,
-        type: qType,
-        question_text: qt.questionText?.trim() || "",
-        question_image_url: qt.questionImageUrl?.trim() || null,
-        order: qti + 1,
-      });
-      if ((qt.type === "MULTIPLE_CHOICE" || qt.type === "TRUE_FALSE") && Array.isArray(qt.options)) {
-        for (const opt of qt.options) {
-          await createQuestionOption({
-            question_id: question.id,
-            text: opt.text?.trim() || "",
-            is_correct: !!opt.isCorrect,
-          });
-        }
-      }
-    }
-  }
-
-  return NextResponse.json({ success: true });
 }
 
 /** جلب دورة كاملة للتعديل - للأدمن ومساعد الأدمن */
@@ -342,6 +144,7 @@ export async function GET(
       null,
     categoryId: (c as { categoryId?: string | null }).categoryId ?? null,
     lessons: data.lessons.map((l) => ({
+      id: l.id,
       title: l.title,
       titleAr: l.titleAr ?? l.title_ar,
       videoUrl: l.videoUrl ?? l.video_url,
@@ -351,9 +154,11 @@ export async function GET(
       homeworkImageUrl: String((l as { homeworkImageUrl?: string | null; homework_image_url?: string | null }).homeworkImageUrl ?? (l as { homework_image_url?: string | null }).homework_image_url ?? ""),
     })),
     quizzes: data.quizzes.map((q) => ({
+      id: q.id,
       title: q.title,
       timeLimitMinutes: (q as { timeLimitMinutes?: number | null }).timeLimitMinutes ?? null,
       questions: (q.questions ?? []).map((qt) => ({
+        id: qt.id,
         type: qt.type,
         questionText: qt.questionText ?? qt.question_text,
         questionImageUrl: String((qt as { questionImageUrl?: string | null; question_image_url?: string | null }).questionImageUrl ?? (qt as { question_image_url?: string | null }).question_image_url ?? ""),

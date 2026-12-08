@@ -26,6 +26,12 @@ export async function PUT(
     return NextResponse.json({ error: "طلب غير صالح" }, { status: 400 });
   }
 
-  const forceDraft = request.nextUrl.searchParams.get("publish") !== "1";
-  return autosaveCourse(id, body, session.user.id, session.user.role as UserRole, { forceDraft });
+  const flag = request.nextUrl.searchParams.get("publish");
+  const publish = flag === "1" ? true : flag === "0" ? false : undefined;
+  try {
+    return await autosaveCourse(id, body, session.user.id, session.user.role as UserRole, { publish });
+  } catch (error) {
+    console.error("Course save failed:", error);
+    return NextResponse.json({ error: "فشل حفظ الدورة، حاول مرة أخرى" }, { status: 500 });
+  }
 }

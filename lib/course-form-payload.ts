@@ -16,16 +16,19 @@ export type CourseFormCoreState = {
     categoryNameEn: string;
   };
   lessons: Array<{
+    id?: string;
     title: string;
     videoUrl: string;
     content: string;
     pdfUrl: string;
   }>;
   quizzes: Array<{
+    id?: string;
     title: string;
     timeLimitMinutes: string;
     questions: Array<{
-      type: "MULTIPLE_CHOICE" | "TRUE_FALSE";
+      id?: string;
+      type: "MULTIPLE_CHOICE" | "ESSAY" | "TRUE_FALSE";
       questionText: string;
       questionImageUrl: string;
       options: Array<{ text: string; isCorrect: boolean }>;
@@ -61,20 +64,23 @@ export function buildCourseAutosavePayload(state: CourseFormCoreState): CourseAu
       ? { categoryNameAr: state.form.categoryNameAr.trim(), categoryNameEn: state.form.categoryNameEn.trim() }
       : state.form.categoryId
         ? { categoryId: state.form.categoryId }
-        : {}),
+        : { categoryId: null }),
     lessons: state.lessons.map((l) => ({
+      id: l.id,
       title: l.title,
       videoUrl: l.videoUrl || undefined,
       content: l.content || undefined,
       pdfUrl: l.pdfUrl || undefined,
     })),
     quizzes: state.quizzes.map((q) => ({
+      id: q.id,
       title: q.title,
       timeLimitMinutes: (() => {
         const n = parseInt(q.timeLimitMinutes, 10);
         return Number.isFinite(n) && n >= 1 ? n : undefined;
       })(),
       questions: q.questions.map((qt) => ({
+        id: qt.id,
         type: qt.type,
         questionText: qt.questionText,
         questionImageUrl: qt.questionImageUrl || undefined,

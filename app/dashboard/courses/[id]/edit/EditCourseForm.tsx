@@ -10,16 +10,16 @@ import { useCourseAutosave } from "@/hooks/useCourseAutosave";
 import { buildCourseAutosavePayload } from "@/lib/course-form-payload";
 
 type CategoryOption = { id: string; name: string; nameAr?: string | null };
-type LessonRow = { title: string; videoUrl: string; content: string; pdfUrl: string };
+type LessonRow = { id?: string; title: string; videoUrl: string; content: string; pdfUrl: string };
 type QuestionOptionRow = { text: string; isCorrect: boolean };
-type QuestionRow = { type: "MULTIPLE_CHOICE" | "TRUE_FALSE"; questionText: string; questionImageUrl: string; options: QuestionOptionRow[] };
-type QuizRow = { title: string; timeLimitMinutes: string; questions: QuestionRow[] };
+type QuestionRow = { id?: string; type: "MULTIPLE_CHOICE" | "ESSAY" | "TRUE_FALSE"; questionText: string; questionImageUrl: string; options: QuestionOptionRow[] };
+type QuizRow = { id?: string; title: string; timeLimitMinutes: string; questions: QuestionRow[] };
 
 export type ContentOrderEntry = { type: "lesson"; index: number } | { type: "quiz"; index: number };
 
 /** API payloads may include legacy ESSAY questions. */
-type InitialQuestionRow = { type: "MULTIPLE_CHOICE" | "ESSAY" | "TRUE_FALSE"; questionText: string; questionImageUrl?: string; options?: QuestionOptionRow[] };
-type InitialQuizRow = { title: string; timeLimitMinutes?: number | null; questions: InitialQuestionRow[] };
+type InitialQuestionRow = { id?: string; type: "MULTIPLE_CHOICE" | "ESSAY" | "TRUE_FALSE"; questionText: string; questionImageUrl?: string; options?: QuestionOptionRow[] };
+type InitialQuizRow = { id?: string; title: string; timeLimitMinutes?: number | null; questions: InitialQuestionRow[] };
 
 type InitialData = {
   id: string;
@@ -48,12 +48,8 @@ type InitialData = {
 const defaultLesson: LessonRow = { title: "", videoUrl: "", content: "", pdfUrl: "" };
 const defaultQuiz: QuizRow = { title: "", timeLimitMinutes: "", questions: [{ type: "MULTIPLE_CHOICE", questionText: "", questionImageUrl: "", options: [{ text: "", isCorrect: false }] }] };
 
-function questionHasBody(qt: { questionText: string; questionImageUrl: string }) {
-  return Boolean(qt.questionText.trim() || qt.questionImageUrl.trim());
-}
-
 function emptyQuestion(): QuestionRow {
-  return { type: "MULTIPLE_CHOICE", questionText: "", questionImageUrl: "", options: [{ text: "", isCorrect: false }] };
+  return { id: crypto.randomUUID(), type: "MULTIPLE_CHOICE", questionText: "", questionImageUrl: "", options: [{ text: "", isCorrect: false }] };
 }
 
 export function EditCourseForm({ courseId, initialData }: { courseId: string; initialData: InitialData }) {
@@ -92,13 +88,14 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
       ? initialData.lessons.map((l) => {
           const r = l as Record<string, unknown>;
           return {
+            id: l.id,
             title: String(l.title ?? ""),
             videoUrl: String(l.videoUrl ?? r.video_url ?? ""),
             content: String(l.content ?? ""),
             pdfUrl: String(l.pdfUrl ?? r.pdf_url ?? ""),
           };
         })
-      : [defaultLesson]
+      : [{ ...defaultLesson, id: crypto.randomUUID() }]
   );
 
   const loadCategories = () => {
@@ -133,11 +130,12 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
   const [quizzes, setQuizzes] = useState<QuizRow[]>(
     initialData.quizzes.length > 0
       ? initialData.quizzes.map((q) => ({
+          id: q.id,
           title: q.title,
           timeLimitMinutes: q.timeLimitMinutes != null ? String(q.timeLimitMinutes) : "",
           questions: q.questions.length > 0
             ? q.questions.map((qt) => {
-                const type = qt.type === "ESSAY" ? "MULTIPLE_CHOICE" as const : qt.type;
+                const type = qt.type;
                 const options =
                   qt.type === "TRUE_FALSE"
                     ? qt.options?.length
@@ -146,11 +144,11 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
                     : qt.options?.length
                       ? qt.options
                       : [{ text: "", isCorrect: false }];
-                return { type, questionText: qt.questionText, questionImageUrl: qt.questionImageUrl ?? "", options };
+                return { id: qt.id, type, questionText: qt.questionText, questionImageUrl: qt.questionImageUrl ?? "", options };
               })
             : [emptyQuestion()],
         }))
-      : [defaultQuiz]
+      : [{ ...defaultQuiz, id: crypto.randomUUID(), questions: [emptyQuestion()] }]
   );
   const [contentOrder, setContentOrder] = useState<ContentOrderEntry[]>(() => {
     const co = initialData.contentOrder;
@@ -197,7 +195,6 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
   const { status: autosaveStatus, scheduleSave, saveNow } = useCourseAutosave({
     courseId,
     getPayload,
-    skipInitialLoad: true,
   });
 
   useEffect(() => {
@@ -205,7 +202,7 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
   }, [scheduleSave, form, lessons, quizzes, contentOrder]);
 
   function addLesson() {
-    setLessons((l) => [...l, { ...defaultLesson }]);
+    setLessons((l) => [...l, { ...defaultLesson, id: crypto.randomUUID() }]);
     setContentOrder((c) => [...c, { type: "lesson", index: c.filter((x) => x.type === "lesson").length }]);
   }
   function removeLesson(i: number) {
@@ -221,7 +218,7 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
   }
 
   function addQuiz() {
-    setQuizzes((q) => [...q, { title: "", timeLimitMinutes: "", questions: [emptyQuestion()] }]);
+    setQuizzes((q) => [...q, { id: crypto.randomUUID(), title: "", timeLimitMinutes: "", questions: [emptyQuestion()] }]);
     setContentOrder((c) => [...c, { type: "quiz", index: c.filter((x) => x.type === "quiz").length }]);
   }
   function removeQuiz(qi: number) {
@@ -324,81 +321,10 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
     setError("");
     setLoading(true);
     try {
-    const validLessons = lessons.filter((l) => l.title.trim());
-    const validQuizzes = quizzes
-      .filter((q) => q.title.trim())
-      .filter((q) => q.questions.some(questionHasBody) && q.questions.filter(questionHasBody).length > 0)
-      .map((q) => ({
-        title: q.title.trim(),
-        timeLimitMinutes: (() => {
-          const n = parseInt(q.timeLimitMinutes, 10);
-          return Number.isFinite(n) && n >= 1 ? n : undefined;
-        })(),
-        questions: q.questions
-          .filter(questionHasBody)
-          .map((qt) => ({
-            type: qt.type,
-            questionText: qt.questionText.trim(),
-            questionImageUrl: qt.questionImageUrl.trim() || undefined,
-            options:
-              qt.type === "MULTIPLE_CHOICE"
-                ? qt.options.filter((o) => o.text.trim()).map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect }))
-                : qt.type === "TRUE_FALSE"
-                  ? qt.options.map((o) => ({ text: o.text, isCorrect: o.isCorrect }))
-                  : undefined,
-          })),
-      }));
-    const validLessonIndices = lessons.map((l, i) => (l.title.trim() ? i : -1)).filter((i) => i >= 0);
-    const validQuizIndices = quizzes
-      .map((q, i) => (q.title.trim() && q.questions.some(questionHasBody) ? i : -1))
-      .filter((i) => i >= 0);
-    const filteredContentOrder = contentOrder
-      .filter(
-        (e) =>
-          (e.type === "lesson" && validLessonIndices.includes(e.index)) || (e.type === "quiz" && validQuizIndices.includes(e.index))
-      )
-      .map((e) =>
-        e.type === "lesson"
-          ? { type: "lesson" as const, index: validLessonIndices.indexOf(e.index) }
-          : { type: "quiz" as const, index: validQuizIndices.indexOf(e.index) }
-      );
-
-    const payload = {
-      titleAr: form.titleAr.trim(),
-      titleEn: form.titleEn.trim(),
-      descriptionAr: form.descriptionAr.trim(),
-      descriptionEn: form.descriptionEn.trim(),
-      shortDescAr: form.shortDescAr.trim() || undefined,
-      shortDescEn: form.shortDescEn.trim() || undefined,
-      imageUrl: form.imageUrl.trim() || undefined,
-      price: form.price ? parseFloat(form.price) : 0,
-      isPublished: form.isPublished,
-      ratingRequired: form.ratingRequired,
-      accessDays: form.accessDays.trim() ? parseInt(form.accessDays, 10) : null,
-      certKind: form.certKind || null,
-      creditPoints: form.creditPoints.trim() ? Number(form.creditPoints) : null,
-      creditCategory: form.creditCategory || null,
-      maxQuizAttempts: form.maxQuizAttempts.trim() ? parseInt(form.maxQuizAttempts, 10) : null,
-      ...(form.categoryNameAr.trim() || form.categoryNameEn.trim()
-        ? { categoryNameAr: form.categoryNameAr.trim(), categoryNameEn: form.categoryNameEn.trim() }
-        : form.categoryId ? { categoryId: form.categoryId } : { categoryId: null }),
-      lessons: validLessons.map((l) => ({
-        title: l.title.trim(),
-        videoUrl: l.videoUrl.trim() || undefined,
-        content: l.content.trim() || undefined,
-        pdfUrl: l.pdfUrl.trim() || undefined,
-      })),
-      quizzes: validQuizzes,
-      contentOrder: filteredContentOrder,
-    };
-    const res = await fetch(`/api/dashboard/courses/${courseId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data.error ?? t(`${Cf}.saveEditFailed`));
+    const payload = getPayload();
+    const savedId = await saveNow({ payload, publish: form.isPublished });
+    if (!savedId) {
+      setError(t(`${Cf}.saveEditFailed`));
       return;
     }
     router.push("/dashboard/courses");
@@ -760,6 +686,7 @@ export function EditCourseForm({ courseId, initialData }: { courseId: string; in
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-sm font-medium">{t(`${Cf}.questionNPrefix`)}{qti + 1}</span>
                   <select value={q.type} onChange={(e) => setQuestionType(qi, qti, e.target.value as "MULTIPLE_CHOICE" | "TRUE_FALSE")} className="rounded border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-1 text-sm">
+                    {q.type === "ESSAY" && <option value="ESSAY">مقالي</option>}
                     <option value="MULTIPLE_CHOICE">{t(`${Cf}.mcqShort`)}</option>
                     <option value="TRUE_FALSE">{t(`${Cf}.tfShort`)}</option>
                   </select>

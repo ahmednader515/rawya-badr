@@ -65,6 +65,18 @@ if (!connectionString) throw new Error("DATABASE_URL غير معرّف");
 /** عميل Neon — الاتصال المباشر بقاعدة البيانات Neon (بدون Prisma) */
 export const sql = neon(connectionString);
 
+/** Prepare columns used by the atomic course editor before starting its transaction. */
+export async function ensureCourseSaveSchema() {
+  await ensureCourseBilingualColumns();
+  await ensureCourseAccessDaysColumn();
+  await ensureCourseCertMetaColumns();
+  await ensureCourseRatingRequiredColumn();
+  await ensureOnce("course-save-content", async () => {
+    await sql`ALTER TABLE "Quiz" ADD COLUMN IF NOT EXISTS time_limit_minutes INT`;
+    await sql`ALTER TABLE "Question" ADD COLUMN IF NOT EXISTS question_image_url TEXT`;
+  });
+}
+
 /**
  * Many pages call "ensure schema" helpers during render.
  * On remote DBs (e.g. Neon), repeating `ALTER TABLE ... IF NOT EXISTS` on every request is very slow.

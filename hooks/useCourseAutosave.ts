@@ -2,142 +2,75 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CourseAutosaveBody } from "@/lib/course-content-save";
+import { hasCourseContent } from "@/lib/course-save-validation";
+import { CourseSaveClient } from "@/lib/course-save-client";
 
 export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
 
-type Options = {
+export function useCourseAutosave({ courseId: initialCourseId, getPayload, enabled = true, debounceMs = 1500 }: {
   courseId?: string | null;
   getPayload: () => CourseAutosaveBody;
   enabled?: boolean;
   debounceMs?: number;
-  forceDraft?: boolean;
-  skipInitialLoad?: boolean;
-  /** When this form has no course id yet, create a new draft instead of reusing the latest one. */
-  createNewOnFirstSave?: boolean;
-  onDraftLoaded?: (draftId: string) => void;
-};
-
-export function useCourseAutosave({
-  courseId: initialCourseId,
-  getPayload,
-  enabled = true,
-  debounceMs = 1500,
-  forceDraft = false,
-  skipInitialLoad = false,
-  createNewOnFirstSave = false,
-  onDraftLoaded,
-}: Options) {
-  const [courseId, setCourseId] = useState<string | null>(initialCourseId ?? null);
+}) {
+  const [courseId, setCourseId] = useState(initialCourseId ?? null);
   const [status, setStatus] = useState<AutosaveStatus>("idle");
-  const [draftLoaded, setDraftLoaded] = useState(Boolean(initialCourseId) || skipInitialLoad);
+  const clientRef = useRef<CourseSaveClient | null>(null);
+  if (!clientRef.current) clientRef.current = new CourseSaveClient(initialCourseId ?? null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savingRef = useRef(false);
   const getPayloadRef = useRef(getPayload);
   getPayloadRef.current = getPayload;
+  const baseline = useRef(JSON.stringify(getPayload()));
+  const mounted = useRef(true);
+  const pending = useRef(0);
 
-  useEffect(() => {
-    if (initialCourseId) {
-      setCourseId(initialCourseId);
-      setDraftLoaded(true);
-    }
-  }, [initialCourseId]);
-
-  const ensureCourseId = useCallback(async (forceNew = false): Promise<string | null> => {
-    if (courseId && !forceNew) return courseId;
-    const shouldCreateNew = forceNew || createNewOnFirstSave;
-    const res = await fetch("/api/dashboard/courses/draft", {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(shouldCreateNew ? { forceNew: true } : {}),
-    });
-    const data = (await res.json()) as { id?: string; error?: string };
-    if (!res.ok || !data.id) {
-      throw new Error(data.error || "Failed to create draft");
-    }
-    setCourseId(data.id);
-    onDraftLoaded?.(data.id);
-    return data.id;
-  }, [courseId, createNewOnFirstSave, onDraftLoaded]);
-
-  const saveNow = useCallback(
-    async (options?: { publish?: boolean; forceNew?: boolean; payload?: CourseAutosaveBody }) => {
-      if (!enabled || savingRef.current) return null;
-      savingRef.current = true;
-      setStatus("saving");
-      try {
-        const id = await ensureCourseId(options?.forceNew);
-        if (!id) throw new Error("No course id");
-
-        const publish = options?.publish === true;
-        const url = `/api/dashboard/courses/${encodeURIComponent(id)}/autosave${publish ? "?publish=1" : ""}`;
-        const body = options?.payload ?? getPayloadRef.current();
-        if (publish) body.isPublished = true;
-
-        const res = await fetch(url, {
-          method: "PUT",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const data = (await res.json()) as { error?: string };
-        if (!res.ok) {
-          throw new Error(data.error || "Autosave failed");
-        }
-        setStatus("saved");
-        return id;
-      } catch (e) {
-        setStatus("error");
-        console.error("Course autosave failed:", e);
-        return null;
-      } finally {
-        savingRef.current = false;
+  const saveNow = useCallback(async (options?: { publish?: boolean; payload?: CourseAutosaveBody }) => {
+    if (!enabled) return null;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const payload = options?.payload ?? getPayloadRef.current();
+    if (!pending.current && !options?.publish && JSON.stringify(payload) === baseline.current) return clientRef.current!.courseId;
+    if (!pending.current && !clientRef.current!.courseId && !hasCourseContent(payload)) return null;
+    pending.current++;
+    if (mounted.current) setStatus("saving");
+    try {
+      const id = await clientRef.current!.save({ ...options, payload });
+      baseline.current = JSON.stringify(payload);
+      if (mounted.current) {
+        setCourseId(id);
+        if (pending.current === 1) setStatus("saved");
       }
-    },
-    [enabled, ensureCourseId],
-  );
+      return id;
+    } catch (error) {
+      if (mounted.current) setStatus("error");
+      console.error("Course save failed:", error);
+      return null;
+    } finally {
+      pending.current--;
+    }
+  }, [enabled]);
 
   const scheduleSave = useCallback(() => {
-    if (!enabled || !draftLoaded) return;
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      void saveNow();
-    }, debounceMs);
-  }, [debounceMs, draftLoaded, enabled, saveNow]);
+    if (!enabled || (!pending.current && JSON.stringify(getPayloadRef.current()) === baseline.current)) return;
+    if (!pending.current && !clientRef.current!.courseId && !hasCourseContent(getPayloadRef.current())) return;
+    if (!pending.current && mounted.current) setStatus("idle");
+    timerRef.current = setTimeout(() => { void saveNow(); }, debounceMs);
+  }, [debounceMs, enabled, saveNow]);
 
   useEffect(() => {
+    mounted.current = true;
+    const warnUnsaved = (event: BeforeUnloadEvent) => {
+      if (pending.current || JSON.stringify(getPayloadRef.current()) !== baseline.current) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warnUnsaved);
     return () => {
+      mounted.current = false;
       if (timerRef.current) clearTimeout(timerRef.current);
+      window.removeEventListener("beforeunload", warnUnsaved);
+      // Client-side navigation must not discard the last edits waiting on debounce.
+      if (JSON.stringify(getPayloadRef.current()) !== baseline.current) void saveNow();
     };
-  }, []);
+  }, [saveNow]);
 
-  useEffect(() => {
-    if (initialCourseId || skipInitialLoad) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/dashboard/courses/draft", { credentials: "include" });
-        const data = (await res.json()) as { draft?: { id?: string } | null };
-        if (cancelled) return;
-        if (data.draft?.id) {
-          setCourseId(String(data.draft.id));
-          onDraftLoaded?.(String(data.draft.id));
-        }
-      } finally {
-        if (!cancelled) setDraftLoaded(true);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialCourseId, onDraftLoaded, skipInitialLoad]);
-
-  return {
-    courseId,
-    status,
-    draftLoaded,
-    scheduleSave,
-    saveNow,
-    setCourseId,
-  };
+  return { courseId, status, scheduleSave, saveNow };
 }

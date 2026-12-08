@@ -2,16 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import {
-  createCourse,
   getCourseForEdit,
   getLatestDraftCourseForCreator,
 } from "@/lib/db";
+
+import { createHash } from "node:crypto";
+import { autosaveCourse } from "@/lib/course-autosave";
+import { getCourseById } from "@/lib/db";
+import type { UserRole } from "@/lib/types";
 
 function canManageCourses(role: string | undefined): boolean {
   return role === "ADMIN" || role === "ASSISTANT_ADMIN" || role === "TEACHER";
 }
 
-/** GET latest draft for current user. POST create empty draft course. */
+/** GET latest draft for current user. POST create a course with its initial content atomically. */
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session || !canManageCourses(session.user.role)) {
@@ -37,39 +41,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
-  let forceNew = false;
   try {
     const body = await request.json();
-    forceNew = Boolean(body?.forceNew);
-  } catch {
-    /* empty body is fine */
-  }
-
-  if (!forceNew) {
-    return NextResponse.json(
-      { error: "A new course must be started explicitly" },
-      { status: 400 },
-    );
-  }
-
-  const slug = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    const course = await createCourse({
-      title: "Draft",
-      title_ar: "مسودة",
-      slug,
-      description: "-",
-      description_en: "-",
-      price: 0,
-      is_published: false,
-      created_by_id: session.user.id,
+    if (!body || typeof body.creationKey !== "string" || !/^[a-f0-9-]{36}$/i.test(body.creationKey)) {
+      return NextResponse.json({ error: "طلب إنشاء غير صالح" }, { status: 400 });
+    }
+    const id = "c" + createHash("sha256").update(session.user.id + ":" + body.creationKey).digest("hex").slice(0, 22);
+    // Retrying a request whose response was lost returns the same course.
+    const existing = await getCourseById(id);
+    return await autosaveCourse(id, body.payload, session.user.id, session.user.role as UserRole, {
+      publish: request.nextUrl.searchParams.get("publish") === "1" ? true : undefined,
+      ...(!existing && { creation: { userId: session.user.id, slug: "draft-" + id } }),
     });
-    return NextResponse.json({ id: course.id, resumed: false });
-  } catch (e) {
-    console.error("create draft course error:", e);
-    return NextResponse.json(
-      { error: e instanceof Error ? e.message : "فشل إنشاء المسودة" },
-      { status: 500 },
-    );
+  } catch (error) {
+    if (error instanceof SyntaxError) return NextResponse.json({ error: "طلب غير صالح" }, { status: 400 });
+    console.error("Create course failed:", error);
+    return NextResponse.json({ error: "فشل حفظ الدورة، حاول مرة أخرى" }, { status: 500 });
   }
 }

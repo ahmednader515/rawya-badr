@@ -1,4 +1,5 @@
 type LessonInput = {
+  id?: string;
   title: string;
   titleAr?: string;
   videoUrl?: string;
@@ -11,6 +12,7 @@ type LessonInput = {
 type QuestionOptionInput = { text: string; isCorrect: boolean };
 
 type QuestionInput = {
+  id?: string;
   type: "MULTIPLE_CHOICE" | "ESSAY" | "TRUE_FALSE";
   questionText: string;
   questionImageUrl?: string;
@@ -18,6 +20,7 @@ type QuestionInput = {
 };
 
 type QuizInput = {
+  id?: string;
   title: string;
   timeLimitMinutes?: number | null;
   questions: QuestionInput[];
@@ -51,12 +54,13 @@ export type CourseAutosaveBody = {
 };
 
 function questionHasBody(qt: { questionText?: string; questionImageUrl?: string }) {
-  return Boolean(String(qt.questionText ?? "").trim() || String(qt.questionImageUrl ?? "").trim());
+  return Boolean(String(qt.questionText ?? "").trim() || String(qt.questionImageUrl ?? "").trim() || (qt as QuestionInput).options?.some((o) => o.text.trim()));
 }
 
 function lessonHasContent(l: LessonInput) {
   return Boolean(
     String(l.title ?? "").trim() ||
+      String(l.titleAr ?? "").trim() ||
       String(l.videoUrl ?? "").trim() ||
       String(l.content ?? "").trim() ||
       String(l.pdfUrl ?? "").trim(),
@@ -80,10 +84,11 @@ export function normalizeDraftCourseFields(body: CourseAutosaveBody) {
   };
 }
 
-export function prepareLessonsForSave(lessons: LessonInput[] | undefined, draft: boolean) {
+export function prepareLessonsForSave(lessons: LessonInput[] | undefined, draft: boolean): LessonInput[] {
   const list = lessons ?? [];
   if (draft) {
     return list.filter(lessonHasContent).map((l, i) => ({
+      id: l.id,
       title: String(l.title ?? "").trim() || `حصة ${i + 1}`,
       titleAr: l.titleAr?.trim() || undefined,
       videoUrl: l.videoUrl?.trim() || undefined,
@@ -106,12 +111,13 @@ export function prepareLessonsForSave(lessons: LessonInput[] | undefined, draft:
     }));
 }
 
-export function prepareQuizzesForSave(quizzes: QuizInput[] | undefined, draft: boolean) {
+export function prepareQuizzesForSave(quizzes: QuizInput[] | undefined, draft: boolean): QuizInput[] {
   const list = quizzes ?? [];
   if (draft) {
     return list
-      .filter((q) => String(q.title ?? "").trim() || q.questions?.some(questionHasBody))
+      .filter((q) => String(q.title ?? "").trim() || q.timeLimitMinutes || q.questions?.some(questionHasBody))
       .map((q) => ({
+        id: q.id,
         title: String(q.title ?? "").trim() || "اختبار",
         timeLimitMinutes:
           typeof q.timeLimitMinutes === "number" && Number.isFinite(q.timeLimitMinutes) && q.timeLimitMinutes >= 1
@@ -120,12 +126,13 @@ export function prepareQuizzesForSave(quizzes: QuizInput[] | undefined, draft: b
         questions: (q.questions ?? [])
           .filter(questionHasBody)
           .map((qt) => ({
+            id: qt.id,
             type: qt.type,
             questionText: String(qt.questionText ?? "").trim(),
             questionImageUrl: qt.questionImageUrl?.trim() || undefined,
             options:
               qt.type === "MULTIPLE_CHOICE"
-                ? (qt.options ?? []).filter((o) => o.text.trim()).map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect }))
+                ? (qt.options ?? []).map((o) => ({ text: o.text, isCorrect: o.isCorrect }))
                 : qt.type === "TRUE_FALSE"
                   ? qt.options
                   : undefined,
@@ -168,11 +175,31 @@ export function filterContentOrder(
       ...Array.from({ length: quizCount }, (_, i) => ({ type: "quiz" as const, index: i })),
     ] satisfies ContentOrderEntry[]);
 
-  return order.filter(
-    (e) =>
-      (e.type === "lesson" && e.index >= 0 && e.index < lessonCount) ||
-      (e.type === "quiz" && e.index >= 0 && e.index < quizCount),
-  );
+  const seen = new Set<string>();
+  const valid = order.filter((e) => {
+    const count = e.type === "lesson" ? lessonCount : e.type === "quiz" ? quizCount : 0;
+    const key = e.type + e.index;
+    if (!Number.isInteger(e.index) || e.index < 0 || e.index >= count || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  for (const type of ["lesson", "quiz"] as const) {
+    for (let index = 0; index < (type === "lesson" ? lessonCount : quizCount); index++) {
+      if (!seen.has(type + index)) valid.push({ type, index });
+    }
+  }
+  return valid;
+}
+
+export function prepareCourseContent(body: CourseAutosaveBody) {
+  const rawLessons = body.lessons ?? [];
+  const rawQuizzes = body.quizzes ?? [];
+  const lessonIndices = rawLessons.flatMap((l, i) => prepareLessonsForSave([l], true).length ? [i] : []);
+  const quizIndices = rawQuizzes.flatMap((q, i) => prepareQuizzesForSave([q], true).length ? [i] : []);
+  const lessons = prepareLessonsForSave(rawLessons, true);
+  const quizzes = prepareQuizzesForSave(rawQuizzes, true);
+  const remapped = body.contentOrder?.map((e) => ({ ...e, index: (e.type === "lesson" ? lessonIndices : quizIndices).indexOf(e.index) }));
+  return { lessons, quizzes, contentOrder: filterContentOrder(remapped, lessons.length, quizzes.length) };
 }
 
 export async function saveCourseLessonsAndQuizzes(
